@@ -6,6 +6,13 @@ earlier version keep them off.
 
 ## Lifeforged (formerly Still Life x FreeTerraForged Bridge)
 
+### 6.0.2
+- Fixed a crash when a new world starts generating: `RejectedExecutionException: Thread limit exceeded replacing blocked
+  worker`, seen with C2ME. While Lifeforged measures a new world's terrain (a few seconds), other threads that needed it
+  waited in a way that made Java's shared thread pool start a replacement thread for each one, until the pool hit its
+  limit of 256 threads. They now just pause until the measurement is done. Slower CPUs (a longer measurement) and many
+  worldgen threads made the crash more likely. Worlds are not affected otherwise: nothing about generation changes.
+
 ### 6.0.1
 New worlds save their settings as format 20. Tested on NeoForge with FreeTerraForged 1.0.0034 (dedicated server); the
 preset screen fix has not been tried in a client yet.
