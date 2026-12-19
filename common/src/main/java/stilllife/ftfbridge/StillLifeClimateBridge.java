@@ -22,7 +22,6 @@ import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Map;
 import java.util.WeakHashMap;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.QuartPos;
 import net.minecraft.world.level.biome.Climate;
@@ -117,7 +116,8 @@ public final class StillLifeClimateBridge {
     * snow line, latitude) is about the world actually being generated.
     */
    private static volatile StillLifeClimateBridge.World active;
-   private static final Map<String, CompletableFuture<StillLifeClimateBridge.Survey>> SURVEYS = new ConcurrentHashMap<>();
+   private static final Map<String, StillLifeClimateBridge.Survey> SURVEYS = new ConcurrentHashMap<>();
+   private static final Map<String, Object> SURVEY_LOCKS = new ConcurrentHashMap<>();
 
    private StillLifeClimateBridge() {
    }
@@ -277,28 +277,32 @@ public final class StillLifeClimateBridge {
    private static final java.util.Set<Long> DEV_SURVEYED = ConcurrentHashMap.newKeySet();
    private static final java.util.Set<Long> EQUATOR_LOGGED = ConcurrentHashMap.newKeySet();
 
+   /**
+    * The first thread to need a terrain's survey measures it; others needing the same terrain wait, the rest never do.
+    * The wait is a plain monitor, not CompletableFuture.join(): FTF samples biomes from ForkJoinPool.commonPool()
+    * workers, and a worker blocked in join() makes the pool start a replacement thread, which picks up the next sample
+    * and blocks too, until the pool's 256-thread limit crashes the game.
+    */
    private static StillLifeClimateBridge.Survey survey(String key, GeneratorContext ctx) {
-      CompletableFuture<StillLifeClimateBridge.Survey> f = SURVEYS.get(key);
-      if (f == null) {
-         if (SURVEYS.size() > 64) {
-            SURVEYS.clear();
-         }
-
-         CompletableFuture<StillLifeClimateBridge.Survey> mine = new CompletableFuture<>();
-         f = SURVEYS.putIfAbsent(key, mine);
-         if (f == null) {
-            f = mine;
-
-            try {
-               mine.complete(new StillLifeClimateBridge.Survey(calibrateHeights(ctx), calibrateCoast(ctx)));
-            } catch (Throwable t) {
-               SURVEYS.remove(key, mine);
-               mine.completeExceptionally(t);
-            }
-         }
+      StillLifeClimateBridge.Survey s = SURVEYS.get(key);
+      if (s != null) {
+         return s;
       }
 
-      return f.join();
+      if (SURVEY_LOCKS.size() > 64) {
+         SURVEYS.clear();
+         SURVEY_LOCKS.clear();
+      }
+
+      synchronized (SURVEY_LOCKS.computeIfAbsent(key, k -> new Object())) {
+         s = SURVEYS.get(key);
+         if (s == null) {
+            s = new StillLifeClimateBridge.Survey(calibrateHeights(ctx), calibrateCoast(ctx));
+            SURVEYS.put(key, s);
+         }
+
+         return s;
+      }
    }
 
    private static boolean valid(double[] values, int length) {
